@@ -34,73 +34,63 @@ function saveRange(key) {
   history.replaceState(null, "", url);
 }
 
-function selectRange(key) {
-  const day = dayView?.ranges.find(r => r.key === key);
-  // Days share one continuous chart, so picking another day scrolls to it rather than redrawing.
-  if (day) {
-    showDay(day);
-    scrollChart(dayColumn(key) * dayView.columnWidth, "smooth");
-    return;
-  }
+function selectRange(key, entry = null) {
   selectedRange = key;
   saveRange(key);
-  render();
+  render(entry);
 }
 
-// The single day views are drawn as one continuous chart that scrolls sideways from day to day.
-// Holds the day ranges, the column each starts at and the column width, or null for the 7 and 30 day views.
+// Single days are shown one at a time. Holds the day ranges and which is showing, or null for the 7 and 30 day views.
 const scrollElement = document.getElementById("strip-scroll");
 let dayView = null;
-let chipElements = new Map();
-let menuLabel = null;
-let setMenuOpen = () => {};
 
-// Marks a day as selected and shows its summary, without redrawing the chart.
-function showDay(day) {
-  selectedRange = day.key;
-  saveRange(day.key);
-  setMenuOpen(false);
-  menuLabel.textContent = day.label;
-  chipElements.forEach(({ chip, option }, key) => {
-    chip.classList.toggle("range-chip-selected", key === day.key);
-    option.classList.toggle("range-menu-option-selected", key === day.key);
-    option.setAttribute("aria-selected", String(key === day.key));
-  });
-  renderSummary(hoursInRange(lastReport.hourly, day), lastReport.daylight, day, lastLocation.zone);
+// The bar right above the chart naming the day on show, with buttons to step between days.
+const dayBarElement = document.getElementById("day-bar");
+const dayTitleElement = document.getElementById("day-title");
+const dayPreviousElement = document.getElementById("day-previous");
+const dayNextElement = document.getElementById("day-next");
+dayPreviousElement.addEventListener("click", () => stepDay(-1));
+dayNextElement.addEventListener("click", () => stepDay(1));
+
+// Moves to the next or previous day, opening it at the edge it was reached from so it reads on from where the last one ended.
+function stepDay(direction) {
+  const next = dayView?.ranges[dayView.index + direction];
+  if (next) selectRange(next.key, direction > 0 ? "start" : "end");
 }
 
-// Scrolls the chart without the scroll changing the selected day. The day is followed again once scrolling stops.
-let followingScroll = true;
-let scrollIdleTimer = null;
-function scrollChart(left, behavior = "auto") {
-  followingScroll = false;
-  clearTimeout(scrollIdleTimer);
-  scrollIdleTimer = setTimeout(() => followingScroll = true, 150);
-  scrollElement.scrollTo({ left, behavior });
+function scrollChart(left) {
+  scrollElement.scrollTo({ left });
 }
 
-// Selects whichever day is in the middle of the chart as it's scrolled, or when several days show at once, the one at the left.
-let scrollFrame = null;
-scrollElement.addEventListener("scroll", () => {
-  if (!followingScroll) {
-    clearTimeout(scrollIdleTimer);
-    scrollIdleTimer = setTimeout(() => followingScroll = true, 150);
-    return;
-  }
-  if (!dayView || scrollFrame) return;
-  scrollFrame = requestAnimationFrame(() => {
-    scrollFrame = null;
-    const column = Math.floor((scrollElement.scrollLeft + Math.min(scrollElement.clientWidth / 2, 12 * dayView.columnWidth)) / dayView.columnWidth);
-    const day = dayView.ranges.filter(r => dayView.starts.get(r.key) <= column).pop() ?? dayView.ranges[0];
-    if (day.key !== selectedRange) showDay(day);
-  });
-});
+const isPhone = () => window.matchMedia("(max-width: 900px)").matches;
+const atStart = () => scrollElement.scrollLeft <= 1;
+const atEnd = () => scrollElement.scrollLeft >= scrollElement.scrollWidth - scrollElement.clientWidth - 1;
+
+// A day scrolls freely within itself but stops at its edges. A further swipe or drag past an edge, from a gesture that
+// started there, moves to the next or previous day.
+const edgePush = 60;
+function pushedPastEdge(edges, dx, dy) {
+  if (!dayView || Math.abs(dx) < edgePush || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+  if (dx < 0 && edges.atEnd && atEnd()) stepDay(1);
+  else if (dx > 0 && edges.atStart && atStart()) stepDay(-1);
+}
+
+let touch = null;
+scrollElement.addEventListener("touchstart", e => {
+  touch = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY, atStart: atStart(), atEnd: atEnd() } : null;
+}, { passive: true });
+scrollElement.addEventListener("touchend", e => {
+  if (!touch) return;
+  const start = touch;
+  touch = null;
+  pushedPastEdge(start, e.changedTouches[0].clientX - start.x, e.changedTouches[0].clientY - start.y);
+}, { passive: true });
 
 // Mouse drag to scroll the chart, like swiping on a touch screen.
 let drag = null;
 scrollElement.addEventListener("pointerdown", e => {
-  if (e.pointerType !== "mouse" || e.button !== 0 || scrollElement.scrollWidth <= scrollElement.clientWidth) return;
-  drag = { x: e.clientX, left: scrollElement.scrollLeft };
+  if (e.pointerType !== "mouse" || e.button !== 0 || (!dayView && scrollElement.scrollWidth <= scrollElement.clientWidth)) return;
+  drag = { x: e.clientX, y: e.clientY, left: scrollElement.scrollLeft, atStart: atStart(), atEnd: atEnd() };
   scrollElement.setPointerCapture(e.pointerId);
   scrollElement.classList.add("strip-scroll-dragging");
 });
@@ -111,17 +101,46 @@ const endDrag = () => {
   drag = null;
   scrollElement.classList.remove("strip-scroll-dragging");
 };
-scrollElement.addEventListener("pointerup", endDrag);
+scrollElement.addEventListener("pointerup", e => {
+  const start = drag;
+  endDrag();
+  if (start) pushedPastEdge(start, e.clientX - start.x, e.clientY - start.y);
+});
 scrollElement.addEventListener("pointercancel", endDrag);
 // Stops the browser dragging the condition icons as images instead.
 scrollElement.addEventListener("dragstart", e => e.preventDefault());
 
-// On wide screens the page doesn't scroll, so a mouse wheel over the day chart scrolls it sideways instead.
+// The wheel scrolls the day sideways (on wide screens the page doesn't scroll, so a normal wheel does too), and past an edge moves day.
+// A flick keeps sending wheel events as it slows, so a gesture that scrolled or already moved day can't move day again until the wheel rests.
+const wheel = { total: 0, last: 0, done: false };
 scrollElement.addEventListener("wheel", e => {
-  if (!dayView || window.matchMedia("(max-width: 900px)").matches || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
-  scrollElement.scrollLeft += e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+  if (!dayView) return;
+  const horizontal = Math.abs(e.deltaX) >= Math.abs(e.deltaY);
+  if (!horizontal && isPhone()) return;
   e.preventDefault();
+  const delta = (horizontal ? e.deltaX : e.deltaY) * (e.deltaMode === 1 ? 16 : 1);
+  const now = performance.now();
+  if (now - wheel.last > 250) Object.assign(wheel, { total: 0, done: false });
+  wheel.last = now;
+  if ((delta > 0 && !atEnd()) || (delta < 0 && !atStart())) {
+    scrollElement.scrollLeft += delta;
+    wheel.done = true;
+    return;
+  }
+  if (wheel.done) return;
+  wheel.total += delta;
+  if (Math.abs(wheel.total) >= 100) {
+    wheel.done = true;
+    stepDay(wheel.total > 0 ? 1 : -1);
+  }
 }, { passive: false });
+
+// The arrow keys step between days, unless typing in a box.
+document.addEventListener("keydown", e => {
+  if (!dayView || e.altKey || e.ctrlKey || e.metaKey || e.target.closest("input, textarea, select")) return;
+  if (e.key === "ArrowLeft") stepDay(-1);
+  else if (e.key === "ArrowRight") stepDay(1);
+});
 
 // Source list at the bottom: a tick if the source fed this view, a cross if it failed or isn't used for it.
 const sourcesElement = document.getElementById("sources");
@@ -179,13 +198,13 @@ function loadMonth() {
   }
 }
 
-function render() {
+// Draws the selected range. For a single day, entry says where to open it: "start", "end", or by default the current hour today and the start otherwise.
+function render(entry = null) {
   const ranges = availableRanges(lastReport.hourly, lastLocation.zone);
   const range = ranges.find(r => r.key === selectedRange) ?? ranges[0];
   selectedRange = range.key;
   // Chips for wide screens and a custom dropdown for phones; CSS shows whichever fits.
   rangesElement.replaceChildren();
-  chipElements = new Map();
   const menu = document.createElement("div");
   menu.className = "range-menu";
   const button = document.createElement("button");
@@ -193,14 +212,14 @@ function render() {
   button.className = "range-menu-button";
   button.setAttribute("aria-haspopup", "listbox");
   button.setAttribute("aria-expanded", "false");
-  menuLabel = Object.assign(document.createElement("span"), { textContent: range.label });
+  const menuLabel = Object.assign(document.createElement("span"), { textContent: range.label });
   button.appendChild(menuLabel);
   button.insertAdjacentHTML("beforeend", '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6" /></svg>');
   const list = document.createElement("ul");
   list.className = "range-menu-list";
   list.setAttribute("role", "listbox");
   list.hidden = true;
-  setMenuOpen = open => {
+  const setMenuOpen = open => {
     list.hidden = !open;
     button.setAttribute("aria-expanded", String(open));
     menu.classList.toggle("range-menu-open", open);
@@ -225,12 +244,12 @@ function render() {
     option.addEventListener("click", () => selectRange(r.key));
     item.appendChild(option);
     list.appendChild(item);
-    chipElements.set(r.key, { chip, option });
   });
   menu.appendChild(button);
   menu.appendChild(list);
   rangesElement.appendChild(menu);
   dayView = null;
+  dayBarElement.hidden = range.stepHours !== 1;
   const report = range.source === "Month" ? monthReport : lastReport;
   if (!report) {
     statusElement.hidden = false;
@@ -243,7 +262,7 @@ function render() {
   renderSources(report.sources);
   renderSummary(hoursInRange(report.hourly, range), report.daylight, range, lastLocation.zone);
   if (range.stepHours === 1) {
-    renderDays(report, ranges.filter(r => r.stepHours === 1), range);
+    renderDay(report, ranges.filter(r => r.stepHours === 1), range, entry);
     return;
   }
   const chart = renderChart(columnsForRange(report, range), report.daylight, range.stepHours, lastLocation.zone);
@@ -255,24 +274,35 @@ function render() {
   scrollChart(chart.nowIndex >= 0 ? chart.nowIndex * chart.columnWidth : 0);
 }
 
-// Draws every day as one chart, a day wide on screen, and scrolls to the selected day.
-function renderDays(report, days, range) {
-  const columns = hoursInRange(report.hourly, { start: days[0].start, end: days[days.length - 1].end });
-  // A day fills a phone screen, but wide screens show as many hours as fit at about 55px each.
-  const chart = renderChart(columns, report.daylight, 1, lastLocation.zone, width => window.matchMedia("(max-width: 900px)").matches ? 24 : Math.max(24, Math.floor(width / 55)));
+// Draws a single day. Wide screens fit the whole day; phones keep columns readable, so the day scrolls within itself.
+function renderDay(report, days, range, entry) {
+  const index = days.findIndex(d => d.key === range.key);
+  showDayTitle(range, index, days.length);
+  const columns = hoursInRange(report.hourly, range);
+  const chart = renderChart(columns, report.daylight, 1, lastLocation.zone, () => isPhone() ? 24 : Math.max(24, columns.length));
   if (!chart) {
     statusElement.hidden = false;
     statusElement.textContent = "No forecast data available for this range.";
     return;
   }
-  const starts = new Map(days.map(d => [d.key, Math.max(0, columns.findIndex(c => new Date(c.time) >= d.start))]));
-  dayView = { ranges: days, starts, columnWidth: chart.columnWidth, nowIndex: chart.nowIndex };
-  scrollChart(dayColumn(range.key) * chart.columnWidth);
+  dayView = { ranges: days, index };
+  const left = entry === "end" ? scrollElement.scrollWidth : entry === "start" ? 0 : chart.nowIndex >= 0 ? chart.nowIndex * chart.columnWidth : 0;
+  scrollChart(left);
 }
 
-// The column a day opens at: the current hour for today, otherwise the day's 6am start.
-function dayColumn(key) {
-  return key === "today" && dayView.nowIndex >= 0 ? dayView.nowIndex : dayView.starts.get(key);
+// Names the day above the chart, e.g. "Tomorrow · Tuesday 9 December", and only enables the buttons that have a day to go to.
+function showDayTitle(range, index, count) {
+  const date = range.start.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: lastLocation.zone });
+  const relative = range.key === "today" ? "Today" : index === 1 ? "Tomorrow" : null;
+  dayTitleElement.replaceChildren();
+  if (relative) {
+    dayTitleElement.appendChild(document.createTextNode(relative));
+    dayTitleElement.appendChild(Object.assign(document.createElement("span"), { className: "day-title-date", textContent: date }));
+  } else {
+    dayTitleElement.textContent = date;
+  }
+  dayPreviousElement.disabled = index <= 0;
+  dayNextElement.disabled = index >= count - 1;
 }
 
 // Current place, kept in the URL so it can be bookmarked.

@@ -37,11 +37,14 @@ export function zoneOffset(date, zone = browserZone) {
   return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(date.getTime() / 1000) * 1000;
 }
 
-// 6am in a time zone, a number of days from today there. Days run 6am to 6am, so before 6am today is still yesterday.
-export function zonedSixAm(daysFromToday, zone = browserZone) {
+// The hour days start at on the place's clock. Matches ColumnBuilder.DayStartHour on the server.
+export const dayStartHour = 5;
+
+// The start of a day in a time zone, a number of days from today there. Days run 5am to 5am, so before 5am today is still yesterday.
+export function zonedDayStart(daysFromToday, zone = browserZone) {
   const today = zonedParts(new Date(), zone);
-  const offset = today.hour < 6 ? -1 : 0;
-  const wall = Date.UTC(today.year, today.month - 1, today.day + daysFromToday + offset, 6);
+  const offset = today.hour < dayStartHour ? -1 : 0;
+  const wall = Date.UTC(today.year, today.month - 1, today.day + daysFromToday + offset, dayStartHour);
   // Checked twice, in case the offset changes between the guess and the answer (clock changes).
   const guess = wall - zoneOffset(new Date(wall), zone);
   return new Date(wall - zoneOffset(new Date(guess), zone));

@@ -1,5 +1,5 @@
 import { conditionIcons, conditionLabels } from "/js/conditions.js";
-import { svg, compass, hourLabel, clockTime, dayLabel, niceStep, ticks, linearPath, smoothPath, nightPeriods, browserZone, zonedParts, zoneOffset, zoneName } from "/js/helpers.js";
+import { svg, compass, hourLabel, clockTime, dayLabel, niceStep, ticks, linearPath, smoothPath, nightPeriods, browserZone, zonedParts, zoneOffset, zoneName, dayStartHour } from "/js/helpers.js";
 
 const axisElement = document.getElementById("axis");
 const stripElement = document.getElementById("strip");
@@ -30,11 +30,12 @@ const chartLayout = {
   minimumRainScale: 0.5
 };
 
-// Narrower columns and smaller icons for phones, so more hours fit on screen.
+// Narrower columns and smaller icons for phones, so more of the day fits on screen.
+// Icons are kept centred where the larger phone icons used to be.
 const phoneLayout = {
-  minimumColumnWidth: 40,
-  iconY: 33,
-  iconSize: 30
+  minimumColumnWidth: 30,
+  iconY: 36,
+  iconSize: 24
 };
 
 // Adds a row at the top for day names, pushing everything else down. Used by the 7 day view.
@@ -73,7 +74,8 @@ function fitLayout(base) {
   const card = document.getElementById("hourly");
   const style = getComputedStyle(card);
   const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
-  const overhead = card.querySelector(".chart").offsetHeight;
+  // Everything in the card other than the chart's own height, e.g. the day bar and the chart's margins, with the chart drawn at zero height.
+  const overhead = card.getBoundingClientRect().height - padding;
   // Rounded down with a pixel spare, so sub-pixel rounding can't push the page into scrolling.
   const available = Math.floor(document.getElementById("dashboard").getBoundingClientRect().height - padding - overhead) - 1;
   const extra = available - base.height;
@@ -245,8 +247,8 @@ export function renderChart(hours, daylight, stepHours, zone, visibleColumns = h
     const time = new Date(h.time);
     const placeTime = zonedParts(time, zone);
     const isNow = i === nowIndex;
-    // Dividers, in the place's time: midnight for hourly views, each 6am for the 7 day view, and each Monday for the 30 day view.
-    const isDayStart = stepHours === 1 ? placeTime.hour === 0 : daily ? placeTime.weekday === 1 : placeTime.hour === 6;
+    // Dividers, in the place's time: midnight for hourly views, each day start (5am) for the 7 day view, and each Monday for the 30 day view.
+    const isDayStart = stepHours === 1 ? placeTime.hour === 0 : daily ? placeTime.weekday === 1 : placeTime.hour === dayStartHour;
     if (isDayStart && i > 0) {
       stripElement.appendChild(svg("line", { class: "day-divider", x1: i * columnWidth, x2: i * columnWidth, y1: 8, y2: layout.height - 8 }));
     }
@@ -277,7 +279,7 @@ export function renderChart(hours, daylight, stepHours, zone, visibleColumns = h
     const days = [];
     hours.forEach((h, i) => {
       const time = new Date(h.time);
-      if (i === 0 || zonedParts(time, zone).hour === 6) days.push({ start: i, time });
+      if (i === 0 || zonedParts(time, zone).hour === dayStartHour) days.push({ start: i, time });
       days[days.length - 1].end = i;
     });
     days.forEach(day => {

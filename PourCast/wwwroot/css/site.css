@@ -592,6 +592,68 @@ body {
 
 
 
+/* The day on show, right above its chart, with buttons to step between days. */
+.day-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: -0.25rem 0 0.75rem;
+}
+
+.day-bar[hidden] {
+  display: none;
+}
+
+.day-title {
+  margin: 0;
+  font-size: 1.1rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+.day-title-date {
+  margin-left: 0.5rem;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.day-step {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: 0;
+  border: 1px solid var(--grid-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.day-step:not(:disabled):hover {
+  border-color: var(--text);
+}
+
+.day-step:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+@media (max-width: 900px) {
+  .day-title {
+    font-size: 1rem;
+  }
+
+  /* The date drops under "Today" or "Tomorrow" on phones, so the title doesn't crowd the buttons. */
+  .day-title-date {
+    display: block;
+    margin-left: 0;
+    font-size: 0.85rem;
+  }
+}
+
 .chart {
   display: flex;
 }
@@ -709,6 +771,13 @@ body {
 .time-now {
   fill: var(--text);
   font-weight: 700;
+}
+
+/* Smaller hour labels on phones, so "10am" fits the narrower columns. */
+@media (max-width: 900px) {
+  .time-label {
+    font-size: 11px;
+  }
 }
 
 
